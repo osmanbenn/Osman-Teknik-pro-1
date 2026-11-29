@@ -43,6 +43,7 @@ const AppContent: React.FC = () => {
   const [activeTab, setActiveTab] = useState<NavigationTab>('dashboard');
 
   // Modal states
+  const [voiceIntake, setVoiceIntake] = useState("");
   const [isServiceIntakeOpen, setIsServiceIntakeOpen] = useState(false);
   const [isShortcutsOpen, setIsShortcutsOpen] = useState(false);
   const [isUsdCalcOpen, setIsUsdCalcOpen] = useState(false);
@@ -59,6 +60,7 @@ const AppContent: React.FC = () => {
     onCloseModals: () => {
       setIsShortcutsOpen(false);
       setIsUsdCalcOpen(false);
+      setVoiceIntake("");
       setIsServiceIntakeOpen(false);
       setReceiptService(null);
       setReceiptSale(null);
@@ -196,7 +198,7 @@ const AppContent: React.FC = () => {
 
         {activeTab === 'kasa' && <Kasa />}
 
-        {activeTab === 'ai' && <AiAsistan />}
+        {activeTab === 'ai' && <AiAsistan onServiceIntake={text => { setVoiceIntake(text); setIsServiceIntakeOpen(true); }} />}
 
         {activeTab === 'temalar' && <TemaKarsilastirma />}
 
@@ -213,14 +215,15 @@ const AppContent: React.FC = () => {
       </div>
 
       {/* Global Modals */}
-      <ServisKabulModal
+      {isServiceIntakeOpen && <ServisKabulModal
+        initialSpeech={voiceIntake}
         isOpen={isServiceIntakeOpen}
-        onClose={() => setIsServiceIntakeOpen(false)}
-        onCreatedSuccess={(newSrv) => {
+        onClose={() => { setVoiceIntake(""); setIsServiceIntakeOpen(false); }}
+        onSuccessPrintReceipt={(newSrv) => {
           setReceiptService(newSrv);
           setReceiptSale(null);
         }}
-      />
+      />}
 
       <ThermalReceiptModal
         isOpen={receiptService !== null || receiptSale !== null}

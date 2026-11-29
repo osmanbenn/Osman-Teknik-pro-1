@@ -556,6 +556,7 @@ app.post('/api/gemini/parse-service-intake', async (req, res) => {
       `Sen bir telefon teknik servis yazılımının otomatik form doldurma asistanısın. ` +
       `Usta cihazı teslim alırken sesli olarak müşteri ve cihaz bilgilerini söylemiştir. ` +
       `Bu metinden servis kayıt alanlarını çıkar ve kesinlikle geçerli JSON formatında döndür.\n\n` +
+      `Yalnızca konuşmada açıkça verilen alanları döndür. Şemadaki örnekleri kullanma. Belirtilmeyen alanları atla.\n` +
       `JSON Şeması:\n` +
       `{\n` +
       `  "customerName": string (örn: "Ahmet Yılmaz"),\n` +

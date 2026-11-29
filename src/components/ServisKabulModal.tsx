@@ -35,6 +35,7 @@ import { SignaturePad } from './SignaturePad';
 import { ServicePhoto } from '../types';
 
 interface ServisKabulModalProps {
+  initialSpeech?: string;
   isOpen: boolean;
   onClose: () => void;
   onSuccessPrintReceipt?: (record: any) => void;
@@ -52,6 +53,7 @@ const commonDamageTags = [
 ];
 
 export const ServisKabulModal: React.FC<ServisKabulModalProps> = ({
+  initialSpeech = "",
   isOpen,
   onClose,
   onSuccessPrintReceipt
@@ -77,7 +79,10 @@ export const ServisKabulModal: React.FC<ServisKabulModalProps> = ({
     new Date(Date.now() + 6 * 3600000).toISOString().slice(0, 16).replace('T', ' ')
   );
   const [estimatedPrice, setEstimatedPrice] = useState<number | string>(1500);
-  const [assignedTechnician, setAssignedTechnician] = useState('Ahmet Teknisyen');
+  const [assignedTechnician, setAssignedTechnician] = useState(() => {
+    const technicians = users.filter(user => user.role === 'teknisyen');
+    return technicians[services.length % technicians.length]?.name || users[0]?.name || '';
+  });
   const [whatsappConsent, setWhatsappConsent] = useState(true);
   const [termsApproved, setTermsApproved] = useState(true);
   const [customerSignature, setCustomerSignature] = useState<string | undefined>(undefined);
@@ -88,6 +93,79 @@ export const ServisKabulModal: React.FC<ServisKabulModalProps> = ({
   const [isVoiceListening, setIsVoiceListening] = useState(false);
   const [isVoiceParsing, setIsVoiceParsing] = useState(false);
   const [voiceSpeechText, setVoiceSpeechText] = useState('');
+
+  const form = React.useRef<HTMLFormElement>(null);
+  const microphone = React.useRef<any>(null);
+  const request = React.useRef<AbortController | null>(null);
+  const requestedField = React.useRef("");
+  const submitted = React.useRef(false);
+  function say(text: string) {
+    setVoiceSpeechText(text);
+    if (window.speechSynthesis) {
+      window.speechSynthesis.cancel();
+      const line = new SpeechSynthesisUtterance(text);
+      line.lang = 'tr-TR';
+      window.speechSynthesis.speak(line);
+    }
+  }
+  async function parseSpeech(transcript: string) {
+    request.current?.abort();
+    const controller = new AbortController();
+    request.current = controller;
+        setIsVoiceParsing(true);
+
+        try {
+          const res = await fetch('/api/gemini/parse-service-intake', {
+            signal: controller.signal,
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ speechText: requestedField.current ? `${requestedField.current} sorusuna yanıt: ${transcript}` : transcript })
+          });
+          const json = await res.json();
+          if (!res.ok || !json.success || !json.data) throw new Error();
+          if (!controller.signal.aborted) {
+            const d = json.data;
+            if (d.customerName) setCustomerName(d.customerName);
+            if (d.customerPhone) setCustomerPhone(d.customerPhone);
+            if (d.deviceBrand) setDeviceBrand(d.deviceBrand);
+            if (d.deviceModel) setDeviceModel(d.deviceModel);
+            if (d.imei && d.imei.length >= 8) setImei(d.imei);
+            if (d.issueComplaint) setIssueComplaint(d.issueComplaint);
+            if (d.cosmeticCondition) setCosmeticCondition(d.cosmeticCondition);
+            if (d.estimatedPrice && d.estimatedPrice > 0) setEstimatedPrice(d.estimatedPrice);
+            if (d.lockCode) {
+              setLockType('pin');
+              setLockCode(d.lockCode);
+            }
+            if (d.accessories && Array.isArray(d.accessories) && d.accessories.length > 0) {
+              setAccessories(prev => Array.from(new Set([...prev, ...d.accessories])));
+            }
+            if (d.damageTags && Array.isArray(d.damageTags) && d.damageTags.length > 0) {
+              setDamageTags(prev => Array.from(new Set([...prev, ...d.damageTags])));
+            }
+            const fields = [[d.customerName || customerName, 'Müşteri adı'], [d.customerPhone || customerPhone, 'Telefon numarası'], [d.deviceModel || deviceModel, 'Cihaz modeli'], [d.issueComplaint || issueComplaint, 'Arıza']];
+            const missing = fields.find(([value]) => !value);
+            requestedField.current = missing?.[1] || "";
+            say(missing ? missing[1] + ' nedir?' : 'Formu kontrol et. Bilgiler doğruysa mikrofona dokunup kaydet diyebilirsin.');
+          }
+        } catch (err) {
+          console.error('Voice parse request failed:', err);
+          if (!controller.signal.aborted) say('Bilgiler işlenemedi. Tekrar dene veya formu doldur.');
+        } finally {
+          if (!controller.signal.aborted) setIsVoiceParsing(false);
+        }
+  }
+  React.useEffect(() => {
+    if (initialSpeech) void parseSpeech(initialSpeech);
+    return () => {
+      request.current?.abort();
+      if (microphone.current) {
+        microphone.current.onresult = microphone.current.onerror = microphone.current.onend = null;
+        microphone.current.abort();
+      }
+      window.speechSynthesis?.cancel();
+    };
+  }, [initialSpeech]);
 
   if (!isOpen) return null;
 
@@ -108,7 +186,9 @@ export const ServisKabulModal: React.FC<ServisKabulModalProps> = ({
 
   // Sesle form doldurma tetikleyici
   const handleToggleVoiceFill = () => {
+    if (isVoiceParsing) return;
     if (isVoiceListening) {
+      microphone.current?.stop();
       setIsVoiceListening(false);
       return;
     }
@@ -121,6 +201,8 @@ export const ServisKabulModal: React.FC<ServisKabulModalProps> = ({
 
     try {
       const recognition = new SpeechRecognition();
+      microphone.current = recognition;
+      window.speechSynthesis?.cancel();
       recognition.lang = 'tr-TR';
       recognition.continuous = false;
       recognition.interimResults = false;
@@ -132,43 +214,12 @@ export const ServisKabulModal: React.FC<ServisKabulModalProps> = ({
         const transcript = event.results[0][0].transcript;
         setVoiceSpeechText(`Söylenen: "${transcript}"`);
         setIsVoiceListening(false);
-        setIsVoiceParsing(true);
-
-        try {
-          const res = await fetch('/api/gemini/parse-service-intake', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ speechText: transcript })
-          });
-          const json = await res.json();
-          if (json.success && json.data) {
-            const d = json.data;
-            if (d.customerName) setCustomerName(d.customerName);
-            if (d.customerPhone) setCustomerPhone(d.customerPhone);
-            if (d.deviceBrand) setDeviceBrand(d.deviceBrand);
-            if (d.deviceModel) setDeviceModel(d.deviceModel);
-            if (d.imei && d.imei.length >= 8) setImei(d.imei);
-            if (d.issueComplaint) setIssueComplaint(d.issueComplaint);
-            if (d.cosmeticCondition) setCosmeticCondition(d.cosmeticCondition);
-            if (d.estimatedPrice && d.estimatedPrice > 0) setEstimatedPrice(d.estimatedPrice);
-            if (d.lockCode) {
-              setLockType('pin');
-              setLockCode(d.lockCode);
-            }
-            if (d.accessories && Array.isArray(d.accessories) && d.accessories.length > 0) {
-              setAccessories(prev => Array.from(new Set([...prev, ...d.accessories])));
-            }
-            if (d.damageTags && Array.isArray(d.damageTags) && d.damageTags.length > 0) {
-              setDamageTags(prev => Array.from(new Set([...prev, ...d.damageTags])));
-            }
-            setVoiceSpeechText(`✓ Form başarıyla dolduruldu: ${d.summary || transcript}`);
-          }
-        } catch (err) {
-          console.error('Voice parse request failed:', err);
-          setIssueComplaint(prev => prev ? `${prev} - ${transcript}` : transcript);
-        } finally {
-          setIsVoiceParsing(false);
+        if (/^(kaydet|kaydı kaydet|servis kaydını kaydet)[.!?]?$/i.test(transcript.trim())) {
+          if (form.current?.reportValidity()) form.current.requestSubmit();
+          else say('Zorunlu alanları tamamla ve servis şartlarını kontrol et.');
+          return;
         }
+        await parseSpeech(transcript);
       };
 
       recognition.onerror = (event: any) => {
@@ -223,6 +274,7 @@ export const ServisKabulModal: React.FC<ServisKabulModalProps> = ({
 
     const warrantyCheck = checkImeiWarranty(imei, services);
 
+    if (submitted.current) return;
     const newRecord = addServiceRecord({
       customerName,
       customerPhone,
@@ -255,6 +307,7 @@ export const ServisKabulModal: React.FC<ServisKabulModalProps> = ({
       warrantyDays: 90
     });
 
+    submitted.current = true;
     onClose();
     if (onSuccessPrintReceipt) {
       onSuccessPrintReceipt(newRecord);
@@ -335,7 +388,7 @@ export const ServisKabulModal: React.FC<ServisKabulModalProps> = ({
         </div>
 
         {/* Form Body */}
-        <form onSubmit={handleSubmit} className="mt-4 space-y-4 max-h-[72vh] overflow-y-auto pr-1">
+        <form ref={form} onSubmit={handleSubmit} className="mt-4 space-y-4 max-h-[72vh] overflow-y-auto pr-1">
           {/* Section 1: Customer Info */}
           <div className="bg-zinc-800/60 p-3.5 rounded-2xl border border-zinc-800 space-y-3">
             <h3 className="text-xs font-bold text-orange-400 uppercase tracking-wider flex items-center gap-1.5">

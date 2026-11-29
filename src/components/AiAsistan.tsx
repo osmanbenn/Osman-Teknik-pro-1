@@ -59,7 +59,7 @@ interface MapsSource {
   snippets?: string[];
 }
 
-export const AiAsistan: React.FC = () => {
+export const AiAsistan: React.FC<{ onServiceIntake: (text: string) => void }> = ({ onServiceIntake }) => {
   const {
     stock,
     services,
@@ -72,7 +72,7 @@ export const AiAsistan: React.FC = () => {
   const { theme } = useTheme();
 
   // Active Tab Mode
-  const [activeMode, setActiveMode] = useState<AiMode>('chat');
+  const [activeMode, setActiveMode] = useState<AiMode>('voice');
 
   // Selected Model for Chatbot (gemini-3.5-flash general, gemini-3.1-flash-lite fast, gemini-3.1-pro-preview complex)
   const [selectedModel, setSelectedModel] = useState<
@@ -124,7 +124,8 @@ export const AiAsistan: React.FC = () => {
 
   // Live Voice (gemini-3.1-flash-live-preview) State
   const [isListening, setIsListening] = useState(false);
-  const [liveWsConnected, setLiveWsConnected] = useState(false);
+  const voiceRequest = useRef<AbortController | null>(null);
+  const voiceTurn = useRef<(text: string) => void>(() => {});
   const [voiceSpeechSupported, setVoiceSpeechSupported] = useState(true);
   const [voiceTranscript, setVoiceTranscript] = useState('');
   const [liveVoiceReply, setLiveVoiceReply] = useState<string | null>(null);
@@ -138,7 +139,7 @@ export const AiAsistan: React.FC = () => {
   ]);
 
   const recognitionRef = useRef<any>(null);
-  const liveWsRef = useRef<WebSocket | null>(null);
+
 
   // Scroll to bottom when messages update
   useEffect(() => {
@@ -147,6 +148,7 @@ export const AiAsistan: React.FC = () => {
 
   // Initialize Speech Recognition for Live Voice
   useEffect(() => {
+    if (activeMode !== 'voice') return;
     const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
     if (SpeechRecognition) {
       const recognition = new SpeechRecognition();
@@ -157,12 +159,12 @@ export const AiAsistan: React.FC = () => {
       recognition.onresult = (event: any) => {
         const transcript = event.results[0][0].transcript;
         setVoiceTranscript(transcript);
-        handleLiveVoiceTurn(transcript);
+        voiceTurn.current(transcript);
         setIsListening(false);
       };
 
       recognition.onerror = (e: any) => {
-        console.warn('Speech recognition error:', e);
+        setVoiceTranscript(e.error === 'not-allowed' ? 'Konuşmak için mikrofon izni ver.' : 'Ses alınamadı. Mikrofona dokunup tekrar konuş.');
         setIsListening(false);
       };
 
@@ -171,68 +173,18 @@ export const AiAsistan: React.FC = () => {
       };
 
       recognitionRef.current = recognition;
+      return () => {
+        recognition.onresult = recognition.onend = recognition.onerror = null;
+        recognition.abort();
+        recognitionRef.current = null;
+        voiceRequest.current?.abort();
+        window.speechSynthesis?.cancel();
+        setIsListening(false);
+      };
     } else {
       setVoiceSpeechSupported(false);
     }
-  }, []);
-
-  // Initialize WebSocket for Gemini Live API (gemini-3.1-flash-live-preview)
-  useEffect(() => {
-    if (activeMode !== 'voice') {
-      if (liveWsRef.current) {
-        liveWsRef.current.close();
-        liveWsRef.current = null;
-        setLiveWsConnected(false);
-      }
-      return;
-    }
-
-    try {
-      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const wsUrl = `${protocol}//${window.location.host}/live`;
-      const ws = new WebSocket(wsUrl);
-
-      ws.onopen = () => {
-        console.log('Gemini Live API WebSocket bağlantısı açıldı');
-        setLiveWsConnected(true);
-      };
-
-      ws.onmessage = (event) => {
-        try {
-          const payload = JSON.parse(event.data);
-          if (payload.text) {
-            setLiveVoiceReply(payload.text);
-            setLiveDialogueHistory(prev => [
-              ...prev,
-              { role: 'model', text: payload.text, time: new Date().toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' }) }
-            ]);
-            if (speechSynthesisEnabled) {
-              speakText(payload.text);
-            }
-          }
-        } catch (err) {
-          console.warn('Live API WS parse error:', err);
-        }
-      };
-
-      ws.onerror = (e) => {
-        console.warn('Live API WS bağlantı uyarısı (HTTP fallback devrede):', e);
-        setLiveWsConnected(false);
-      };
-
-      ws.onclose = () => {
-        setLiveWsConnected(false);
-      };
-
-      liveWsRef.current = ws;
-
-      return () => {
-        ws.close();
-      };
-    } catch (e) {
-      console.warn('WebSocket init exception:', e);
-    }
-  }, [activeMode, speechSynthesisEnabled]);
+  }, [activeMode]);
 
   const speakText = (text: string) => {
     if (!speechSynthesisEnabled || !('speechSynthesis' in window)) return;
@@ -431,6 +383,11 @@ export const AiAsistan: React.FC = () => {
   // 5. Live Voice Conversations Handler (Live API: gemini-3.1-flash-live-preview)
   const handleLiveVoiceTurn = async (transcriptText: string) => {
     if (!transcriptText.trim()) return;
+    const command = transcriptText.toLocaleLowerCase('tr-TR');
+    if (/servise (al|kaydet)|servis (kayd[ıi](nı)? |kabul[üu]? )?(aç|oluştur|başlat)|yeni servis/.test(command)) {
+      onServiceIntake(transcriptText);
+      return;
+    }
 
     const userTurn = {
       role: 'user' as const,
@@ -440,14 +397,11 @@ export const AiAsistan: React.FC = () => {
     setLiveDialogueHistory(prev => [...prev, userTurn]);
     setIsLoading(true);
 
-    // If WebSocket is connected, also send via WS
-    if (liveWsRef.current && liveWsRef.current.readyState === WebSocket.OPEN) {
-      liveWsRef.current.send(JSON.stringify({ text: transcriptText }));
-    }
-
-    // Call live-voice turn endpoint (resilient HTTP backup for gemini-3.1-flash-live-preview)
+    const request = new AbortController();
+    voiceRequest.current = request;
     try {
       const res = await fetch('/api/gemini/live-voice', {
+        signal: request.signal,
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -472,11 +426,13 @@ export const AiAsistan: React.FC = () => {
         speakText(data.text);
       }
     } catch (err: any) {
-      console.error('Live voice error:', err);
+      if (!request.signal.aborted) setVoiceTranscript('Sesli yanıt alınamadı. Asistan sunucusunun bağlantısını kontrol et.');
     } finally {
       setIsLoading(false);
     }
   };
+
+  useEffect(() => { voiceTurn.current = handleLiveVoiceTurn; });
 
   const toggleListening = () => {
     if (isListening) {
@@ -486,9 +442,11 @@ export const AiAsistan: React.FC = () => {
       setVoiceTranscript('Dinleniyor... Konuşun...');
       setIsListening(true);
       try {
+        window.speechSynthesis?.cancel();
         recognitionRef.current?.start();
       } catch (err) {
-        console.warn('Speech start error:', err);
+        setIsListening(false);
+        setVoiceTranscript('Mikrofon başlatılamadı. İzni kontrol et.');
       }
     }
   };
@@ -982,23 +940,13 @@ export const AiAsistan: React.FC = () => {
             </p>
           </div>
 
-          {/* Connection & Live Status Pill */}
-          <div className="flex items-center justify-center gap-2 text-xs">
-            <span
-              className={`w-2.5 h-2.5 rounded-full ${
-                liveWsConnected ? 'bg-emerald-500 animate-ping' : 'bg-amber-500'
-              }`}
-            />
-            <span className="font-semibold text-zinc-400">
-              {liveWsConnected
-                ? 'WebSocket Canlı Ses Oturumu Aktif (/live)'
-                : 'Canlı Ses Servisi Hazır (gemini-3.1-flash-live-preview)'}
-            </span>
-          </div>
+          <p role="status" className="text-center text-xs text-zinc-400">{isLoading ? 'Yanıt hazırlanıyor…' : 'Türkçe sesli görüşme'}</p>
 
           {/* Giant Mic Interactive Control */}
           <div className="flex flex-col items-center justify-center py-2">
             <button
+              aria-label={isListening ? "Dinlemeyi bitir" : "Konuşmaya başla"}
+              disabled={isLoading || !voiceSpeechSupported}
               onClick={toggleListening}
               className={`w-32 h-32 rounded-full flex items-center justify-center transition-all cursor-pointer relative shadow-2xl ${
                 isListening
