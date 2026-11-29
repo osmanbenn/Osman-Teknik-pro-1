@@ -59,7 +59,7 @@ interface MapsSource {
   snippets?: string[];
 }
 
-export const AiAsistan: React.FC = () => {
+export const AiAsistan: React.FC<{ onServiceIntake: (text: string) => void }> = ({ onServiceIntake }) => {
   const {
     stock,
     services,
@@ -383,6 +383,11 @@ export const AiAsistan: React.FC = () => {
   // 5. Live Voice Conversations Handler (Live API: gemini-3.1-flash-live-preview)
   const handleLiveVoiceTurn = async (transcriptText: string) => {
     if (!transcriptText.trim()) return;
+    const command = transcriptText.toLocaleLowerCase('tr-TR');
+    if (/servise (al|kaydet)|servis (kayd[ıi](nı)? |kabul[üu]? )?(aç|oluştur|başlat)|yeni servis/.test(command)) {
+      onServiceIntake(transcriptText);
+      return;
+    }
 
     const userTurn = {
       role: 'user' as const,
